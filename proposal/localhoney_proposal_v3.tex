@@ -1,0 +1,209 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{graphicx}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+
+\newcommand{\TV}{\mathrm{TV}}
+\newcommand{\KL}{\mathrm{KL}}
+
+\title{\textbf{LocalHoney: Neural Honeywords that Adapt\\to Their Community at Registration Time}\\[4pt]
+\large Project proposal and preliminary results -- Machine Learning and Security}
+\author{Leonardo Vona \quad (2002043)\\ Sapienza University of Rome}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section*{Summary}
+Honeywords protect a password database by storing, for each user, the real password together with $k-1$ decoys: if the database is stolen and cracked, a login with a decoy reveals the breach~\cite{juels2013}. This only works if decoys look like the passwords that \emph{this site's} users actually choose.
+
+LocalHoney generates decoys with \textbf{PassGPT}~\cite{rando2023} and adapts it to the site's community \textbf{while users register}. The server sees each new password in plaintext for an instant anyway: we use it to update a small conditioning vector $\psi$ (the analogue of the UNCM \emph{configuration seed}~\cite{pasquini2024}) and then discard it. PassGPT's weights are never changed.
+
+\textbf{Preliminary results} on four public password leaks (3 seeds, paired bootstrap CIs) show that a single learned input vector, with PassGPT frozen, reduces the cross-entropy of a community's passwords by \textbf{1.5--3.3 bits per password}, i.e.\ by the same amount of $\KL(P_c\|Q)$. Part of the gain is \textbf{specific to each site} (0.17--0.71 bits, significant for all communities and seeds) and has a clear interpretation (password policy, site lexicon). The online version recovers about \textbf{50\% of the gain after 1--2k registrations and about 90\% after 6--9k}. What remains is to show that this translates into decoys that a strong attacker cannot distinguish, and to measure the privacy risk of $\psi$.
+
+%-----------------------------------------------------------------
+\section{Motivation and idea}
+
+\paragraph{Why the decoy distribution matters.} Let $P(\cdot\mid c)$ be the distribution of passwords chosen by users of community (site) $c$ and $Q$ the distribution of the decoy generator. After cracking, the attacker sees the $k$ sweetwords $W=\{w_1,\dots,w_k\}$ of a user and must pick one. With decoys sampled independently of the real password,
+\begin{equation}
+\Pr[w_i \text{ is real}\mid W] \;=\; \frac{P(w_i\mid c)/Q(w_i)}{\sum_{j} P(w_j\mid c)/Q(w_j)},
+\end{equation}
+so the optimal attacker ranks sweetwords by $P/Q$, and its first-guess success (the \emph{flatness} $\varepsilon_k$) equals $1/k$ only if $Q=P(\cdot\mid c)$. The advantage is bounded by the total variation distance~\cite{su2023} and, by Pinsker's inequality, by the KL divergence that maximum-likelihood training minimises:
+\begin{equation}
+\varepsilon_k-\frac1k \;\le\; \TV\big(P(\cdot\mid c),Q\big) \;\le\; \sqrt{\tfrac12\,\KL\big(P(\cdot\mid c)\,\|\,Q\big)} .
+\label{eq:bound}
+\end{equation}
+This bound holds for any attacker, however well informed: the defender controls it through $Q$, while the attacker's knowledge of $P$ only decides how much of it can be exploited. Hence (i) a better password model gives flatter decoys, and (ii) a \emph{universal} generator $Q=P_U$ leaves an attacker who knows the site an advantage of at least $\tfrac1k\TV(P(\cdot\mid c),P_U)$.
+
+\paragraph{The defender's information advantage.} E-mail addresses would let the server compute a UNCM seed, but the attacker steals them too and can compute the same seed: they give parity, not an advantage. Registration-time passwords are different: the server sees clean samples from $P(\cdot\mid c)$, while the attacker only sees the cracked mixture $\tfrac1k P + \tfrac{k-1}{k} Q$. LocalHoney turns this asymmetry into better decoys.
+
+%-----------------------------------------------------------------
+\section{Related work and positioning}
+
+Honeyword generation has moved from heuristics~\cite{juels2013}, shown to be distinguishable~\cite{wang2018}, to learning-based generators: HoneyGen~\cite{dionysiou2021}, HoneyGAN~\cite{yu2022gan}, Chunk-GPT3~\cite{yu2023chunk} and general-purpose LLMs~\cite{reti2024}. PassFilter~\cite{dani2024} trains a deep classifier that breaks several of them. Su et al.~\cite{su2023} formalise flatness through $P/Q$ and TV; Huang et al.~\cite{huang2024} and Wang and Reiter~\cite{wang2024bernoulli} show that attackers who know a site's users well are a key weakness of current generators. Conditioning a frozen language model through a learned input embedding is \emph{prompt tuning}~\cite{lester2021,li2021prefix}.
+
+LocalHoney adds: (i) a password-specific transformer with explicit likelihood as the generator; (ii) \emph{online} adaptation to the site's community from registration-time passwords, through a prompt-tuned vector that plays the role of the UNCM seed; (iii) an analysis of the privacy risk of that vector, which becomes an attack surface once stolen.
+
+%-----------------------------------------------------------------
+\section{The LocalHoney protocol}
+
+\paragraph{Server state.} PassGPT with frozen weights $\Theta$ and a vector $\psi\in\mathbb{R}^{d}$ that replaces the embedding of the start token \texttt{<s>}:
+\begin{equation}
+Q_\psi(x)=\prod_i p_\Theta(x_i\mid x_{<i},\psi),\qquad \psi_0 = \text{embedding of \texttt{<s>}} \;\Rightarrow\; Q_{\psi_0}=\text{universal PassGPT}.
+\end{equation}
+
+\paragraph{Registration of user $u$ with password $x$.}
+\begin{enumerate}
+  \item \textbf{Generate} $k-1=9$ decoys from $Q_{\psi_t}$ (no duplicates, never $x$).
+  \item \textbf{Store}: shuffle the sweetwords, hash them with \textbf{Argon2id} (per-user salt); send the index of $x$ to a separate \textbf{honeychecker} over messages authenticated with \textbf{HMAC-SHA256} (nonce and timestamp).
+  \item \textbf{Learn}: compute $g=\nabla_\psi \log Q_{\psi_t}(x)$, clip it to norm $C$, accumulate it.
+  \item \textbf{Discard} $x$ and all plaintext sweetwords.
+  \item \textbf{Every $B$ users}: $\psi \leftarrow \psi + \eta_t\,\big(\sum g + \mathcal{N}(0,\sigma^2C^2I)\big)/B$, with a decaying step $\eta_t$; $\sigma>0$ gives a differentially private variant.
+\end{enumerate}
+Decoys of user $u$ come from $\psi_t$, which has not seen $x$ (\emph{generate first, learn after}); they are independent of $x$, so a cracked decoy reveals nothing about the real password. $\psi$ is encrypted at rest (AES-GCM).
+
+\paragraph{Threat model.} Following Kerckhoffs, the attacker steals everything except the honeychecker, including PassGPT and the current $\psi$, and may know the community well (e.g.\ from previous leaks). Knowing $\psi$ alone does not help if $Q_\psi\approx P(\cdot\mid c)$. However, the final $\psi$ has been trained \emph{on the real passwords}, while decoys were not: if $\psi$ memorises, the attacker can rank sweetwords by $\log Q_{\psi_{\text{final}}}(w)-\log Q_{\psi_t}(w)$. This \emph{membership attack} is the main risk of the protocol and motivates both the low-dimensional $\psi$ and the DP variant.
+
+%-----------------------------------------------------------------
+\section{Preliminary results: does \texorpdfstring{$\psi$}{psi} bring PassGPT closer to a community?}
+
+\paragraph{Setup.} Pre-trained PassGPT (\texttt{passgpt-10characters}, RockYou), frozen. Four public leaks with password counts, used as communities: phpBB (programming forum), MySpace (social network), singles.org (Christian dating site), FaithWriters (Christian writers). Accounts are split into disjoint train/test sets (train/test: 20{,}000/5{,}000 for phpBB and MySpace, 12{,}186/4{,}062 for singles.org, 6{,}780/2{,}260 for FaithWriters). Metric: test cross-entropy $H(P_c,Q)=\mathbb{E}_{x\sim P_c}[-\log_2 Q(x)]$ in bits per password. Since $H(P_c,Q)=H(P_c)+\KL(P_c\|Q)$, a drop in cross-entropy is exactly a drop in KL, the quantity in Eq.~\eqref{eq:bound}. Models compared on each community $c$:
+\begin{itemize}
+  \item \textbf{universal}: PassGPT as is;
+  \item \textbf{$\psi_c$} (``oracle''): $\psi$ trained offline on $c$'s training passwords (2 epochs);
+  \item \textbf{$\psi_{\neg c}$} (``mix''): $\psi$ trained on a balanced mix of the \emph{other} communities, same data size and epochs.
+\end{itemize}
+The gain is split into a \emph{generic} part, $H(\text{universal})-H(\psi_{\neg c})$ (what the site shares with other sites, ``away from RockYou''), and a \emph{specific} part, $H(\psi_{\neg c})-H(\psi_c)$ (what only this site has). Everything is repeated over 3 seeds; 95\% CIs come from a paired bootstrap on test passwords. One full run takes about 35 minutes on a consumer GPU (AMD Radeon RX 9060 XT).
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Community & Total gain & Generic & Specific \\
+\midrule
+phpBB        & $1.94 \pm 0.05$ & $1.73 \pm 0.05$ & $0.21 \pm 0.02$ \\
+MySpace      & $1.49 \pm 0.03$ & $0.78 \pm 0.05$ & $0.71 \pm 0.08$ \\
+singles.org  & $3.33 \pm 0.06$ & $2.95 \pm 0.11$ & $0.39 \pm 0.11$ \\
+FaithWriters & $2.21 \pm 0.09$ & $2.04 \pm 0.12$ & $0.17 \pm 0.07$ \\
+\bottomrule
+\end{tabular}
+\caption{Cross-entropy reduction over universal PassGPT (bits/password, mean $\pm$ std over 3 seeds). All 95\% bootstrap CIs exclude zero in every seed, including the specific part.}
+\label{tab:gain}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.72\textwidth]{fig_decomposition.pdf}
+\caption{Gain of $\psi_c$ over universal PassGPT, split into generic and specific parts (error bars: std over 3 seeds).}
+\label{fig:decomp}
+\end{figure}
+
+\needspace{6\baselineskip}\paragraph{What the results say.}\leavevmode
+\begin{itemize}
+  \item \textbf{A single vector is enough.} With PassGPT frozen, $\psi_c$ makes the real passwords of a community on average $2^{1.5}$--$2^{3.3}\approx 3$--$10$ times more likely than under the universal model.
+  \item \textbf{Part of the gain is site-specific}, and it is interpretable. Breaking the gain down by password type: on MySpace 67\% of passwords are letters followed by digits, and this class accounts for 96\% of the specific gain (e.g.\ \texttt{iloveyou1}, \texttt{nicole1}), while $\psi_{\text{MySpace}}$ makes all-lowercase passwords \emph{less} likely, consistently with a site rule requiring a non-letter character (to be verified). On singles.org and FaithWriters the specific gain comes from the community lexicon (\texttt{jesus}, \texttt{christ}, \texttt{blessed}, \texttt{rapture}, \texttt{writer}); on phpBB from the site name and keyboard patterns (\texttt{phpbb}, \texttt{qazwsx}). The generic part concentrates on all-lowercase passwords, more frequent on these sites than PassGPT expects.
+  \item \textbf{The right $\psi$ beats the others.} On each community's test set, its own $\psi_c$ is significantly better than the other communities' $\psi$ in all seeds, with one exception: on FaithWriters, $\psi_{\text{singles}}$ is slightly but consistently better ($\approx 0.05$ bits). Both are Christian communities, and singles.org has almost twice as much training data: for small sites, borrowing from a similar community helps, which suggests warm-starting $\psi$ from similar sites.
+\end{itemize}
+
+\paragraph{Online adaptation (simulated registrations).} Users of phpBB arrive in batches of 64; $\psi$ starts from $\psi_0$ (universal) and receives one update per batch, with a learning rate decaying as $1/\sqrt{t}$ and an exponential moving average; each password is seen once. Figure~\ref{fig:online} reports the fraction of the oracle gain, $(H_{\text{universal}}-H_{\text{online}})/(H_{\text{universal}}-H_{\psi_c})$.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.72\textwidth]{fig_online.pdf}
+\caption{Online adaptation on phpBB: fraction of the offline gain recovered as users register (band: std over 3 seeds).}
+\label{fig:online}
+\end{figure}
+
+The server recovers about 50\% of the offline gain after 1--2k registrations, 80\% after 3--4k and 90\% after 6--9k (about 93\% at 10k), with little variation across seeds.
+
+\paragraph{What these results do not show yet.} They are measured in cross-entropy. A lower KL lowers the \emph{maximum} advantage of any attacker (Eq.~\ref{eq:bound}), but the actual success of a realistic attacker and the membership risk of $\psi$ still have to be measured. The results are also limited to passwords of at most 10 characters (the PassGPT model used) and to four communities.
+
+%-----------------------------------------------------------------
+\section{Remaining work}
+
+\paragraph{1. From distributions to honeywords (core experiment).}
+For each test user, generate 9 decoys with each generator and measure the attacker's first-guess success (ideal: $1/k=10\%$):
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Generator & Role \\
+\midrule
+Chaffing-by-tweaking, Markov model & classic baselines \\
+PassGPT universal ($\psi_0$) & neural baseline \\
+PassGPT + mix $\psi_{\neg c}$ & generic adaptation \\
+PassGPT + wrong community's $\psi$ & control \\
+PassGPT + $\psi_c$ (offline) & oracle \\
+\textbf{LocalHoney} (online $\psi$ after 1k/2k/5k/10k users) & proposed method \\
+\bottomrule
+\end{tabular}
+\end{center}
+Attackers: $\mathcal{A}_{\text{ratio}}$, ranking by $\hat P_c/Q$ with $\hat P_c$ = PassGPT with a $\psi$ trained on the attacker's own disjoint share of the community (a strong, site-aware attacker), plus a universal-model variant; $\mathcal{A}_{\text{clf}}$, a PassFilter-style classifier~\cite{dani2024}. The key plot is \textbf{residual cross-entropy vs attacker success} across all generators: if success grows with the residual KL, Eq.~\eqref{eq:bound} is confirmed empirically and the preliminary results translate into security.
+
+\paragraph{2. Privacy of $\psi$.}
+Membership attacker $\mathcal{A}_{\text{mem}}$ ranking sweetwords by $\log Q_{\psi_{\text{final}}}(w)-\log Q_{\psi_t}(w)$; DP variant with clipping and Gaussian noise; trade-off between flatness and membership success. If time allows, compare conditioning capacities (single vector, prefix of $m$ vectors, LoRA) to show where extra capacity stops paying off because memorisation helps the attacker.
+
+\paragraph{3. System and cryptography.}
+Python prototype with login server and honeychecker as separate local services: Argon2id (\texttt{argon2-cffi}), HMAC-SHA256 with nonce and timestamp, AES-GCM for $\psi$ at rest (\texttt{cryptography}), \texttt{sqlite3} storage, and an end-to-end demo (registration, database theft, login with a decoy, alarm). Models with \texttt{torch} and \texttt{transformers}; analysis with \texttt{scikit-learn}, \texttt{numpy}, \texttt{matplotlib}.
+
+\paragraph{4. Refinements suggested by the preliminary results.}
+Warm start of $\psi$ from similar communities for small sites; a less laggy moving average in the online update; per-class analysis of where decoys fail.
+
+\paragraph{Expected outcome.} A working prototype; a measurement of how much community adaptation reduces the success of a site-aware attacker; the number of registrations needed to get there; and an assessment of the memorisation risk with and without differential privacy.
+
+%-----------------------------------------------------------------
+\section{Limitations}
+\begin{itemize}
+  \item \textbf{Cold start}: early users get decoys from a less adapted $\psi$, and decoys cannot be regenerated later without re-introducing risk (an attacker with two database snapshots could intersect them).
+  \item \textbf{Simulated streams}: communities are real leaks, but the registration order is simulated.
+  \item \textbf{E-mails}: not used, since public data with both e-mails and passwords is not available. Initialising $\psi$ with the UNCM encoder from users' e-mails and refining it online is the natural extension and would combine both papers.
+  \item \textbf{Dual use}: the same adaptation could help an attacker who has samples of a site's passwords; this is precisely why the defender should adapt as well.
+\end{itemize}
+
+%-----------------------------------------------------------------
+\begin{thebibliography}{99}\small
+\setlength{\itemsep}{1pt}
+
+\bibitem{juels2013} A.~Juels, R.~L.~Rivest. Honeywords: Making password-cracking detectable. \emph{ACM CCS}, 2013.
+
+\bibitem{wang2018} D.~Wang, H.~Cheng, P.~Wang, J.~Yan, X.~Huang. A security analysis of honeywords. \emph{NDSS}, 2018.
+
+\bibitem{dionysiou2021} A.~Dionysiou, V.~Vassiliades, E.~Athanasopoulos. HoneyGen: Generating honeywords using representation learning. \emph{ACM AsiaCCS}, 2021.
+
+\bibitem{yu2022gan} F.~Yu, M.~Vargas Martin. HoneyGAN: Creating indistinguishable honeywords with improved generative adversarial networks. \emph{STM}, 2022.
+
+\bibitem{yu2023chunk} F.~Yu, M.~Vargas Martin. Honey, I chunked the passwords: Generating semantic honeywords resistant to targeted attacks using pre-trained language models. \emph{DIMVA}, 2023.
+
+\bibitem{reti2024} D.~Reti et al. Act as a honeytoken generator! An investigation into honeytoken generation with large language models. arXiv:2404.16118, 2024.
+
+\bibitem{dani2024} J.~Dani, B.~McCulloh, N.~Saxena. When AI defeats password deception! A deep learning framework to distinguish passwords and honeywords. arXiv:2407.16964, 2024.
+
+\bibitem{su2023} P.~Su, H.~Cheng, W.~Li, P.~Wang. An information-theoretic security analysis of honeyword. arXiv:2311.10960, 2023.
+
+\bibitem{huang2024} Z.~Huang, L.~Bauer, M.~K.~Reiter. The impact of exposed passwords on honeyword efficacy. \emph{USENIX Security}, 2024.
+
+\bibitem{wang2024bernoulli} K.~C.~Wang, M.~K.~Reiter. Bernoulli honeywords. \emph{NDSS}, 2024.
+
+\bibitem{rando2023} J.~Rando, F.~Perez-Cruz, B.~Hitaj. PassGPT: Password modeling and (guided) generation with large language models. arXiv:2306.01545, 2023.
+
+\bibitem{pasquini2024} D.~Pasquini, G.~Ateniese, C.~Troncoso. Universal neural-cracking-machines: Self-configurable password models from auxiliary data. \emph{IEEE S\&P}, 2024.
+
+\bibitem{lester2021} B.~Lester, R.~Al-Rfou, N.~Constant. The power of scale for parameter-efficient prompt tuning. \emph{EMNLP}, 2021.
+
+\bibitem{li2021prefix} X.~L.~Li, P.~Liang. Prefix-tuning: Optimizing continuous prompts for generation. \emph{ACL}, 2021.
+
+\end{thebibliography}
+
+\end{document}

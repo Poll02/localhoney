@@ -1,0 +1,10 @@
+# PyTorch: install the build for your GPU first (see README), then:
+#   pip install -r requirements.txt
+torch
+transformers
+numpy
+matplotlib
+scikit-learn
+argon2-cffi
+cryptography
+pytest
