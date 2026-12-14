@@ -26,6 +26,9 @@ localhoney/          library code
 experiments/
   premise.py         does psi bring PassGPT closer to a community?
   attack.py          do adapted decoys fool a site-aware attacker?
+analysis/
+  by_password_class.py  where the gain comes from, by password type
+  make_figures.py       figures of the proposal/report from saved results
 scripts/download_data.py
 tests/               fast tests with a tiny random model (CPU)
 demo.py              registration -> theft -> login with a decoy -> alarm
@@ -78,6 +81,15 @@ Attacker experiment (about 2 hours per seed on the same GPU):
 python -m experiments.attack --data phpbb=data/phpbb-withcount.txt myspace=data/myspace-withcount.txt singles=data/singles.org-withcount.txt faithwriters=data/faithwriters-withcount.txt --seeds 0
 ```
 Both accept `--resume` to skip seeds already saved in the output folder.
+
+Analyses and figures from the saved results:
+```
+python -m analysis.by_password_class --results results_v2
+python -m analysis.make_figures --premise results_v2 --attack results_attack --out proposal
+```
+`by_password_class` rebuilds the test splits, so it needs the same `data/`
+files and is run from the repository root. Its output lists real test
+passwords: keep it out of the repository.
 
 ## Tests and demo
 

@@ -1,0 +1,25 @@
+# Password datasets: real leaked passwords, never commit them
+data/
+
+# Experiment outputs: they contain real test passwords (example sweetwords, nll arrays)
+results*/
+*.npz
+
+# Python / environments
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Models, caches, local databases
+*.pt
+*.safetensors
+hf_cache/
+*.db
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
