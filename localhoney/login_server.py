@@ -25,6 +25,9 @@ class LoginServer:
         self.argon2 = argon2_params
         self._rng = secrets.SystemRandom()
 
+    def close(self):
+        self.db.close()
+
     def _send(self, payload):
         return self.hc.handle(crypto.sign(self.mac_key, payload))
 

@@ -105,3 +105,5 @@ def test_login_flow_and_alarm():
     decoy = next(w for w in sw if w != "sunshine1")
     assert srv.login("alice", decoy) == "ALARM"
     assert len(hc.alarms) == 1
+    srv.close()
+    hc.close()

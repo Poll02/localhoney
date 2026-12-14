@@ -82,7 +82,9 @@ def main():
     print(f"\n== honeychecker alarms: {len(hc.alarms)}")
     for a in hc.alarms:
         print(f"  breach detected: honeyword used for user {a['user']!r}")
-    shutil.rmtree(work)
+    server.close()
+    hc.close()
+    shutil.rmtree(work, ignore_errors=True)
 
 
 if __name__ == "__main__":

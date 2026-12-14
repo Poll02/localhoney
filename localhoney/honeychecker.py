@@ -19,6 +19,9 @@ class Honeychecker:
         self.seen_nonces = set()
         self.alarms = []
 
+    def close(self):
+        self.db.close()
+
     def _store(self, user: str, index: int):
         blob = crypto.encrypt(self.enc_key, str(index).encode(), aad=user.encode())
         self.db.execute("INSERT OR REPLACE INTO idx VALUES (?, ?)", (user, blob))
