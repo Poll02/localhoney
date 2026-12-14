@@ -107,3 +107,33 @@ def test_login_flow_and_alarm():
     assert len(hc.alarms) == 1
     srv.close()
     hc.close()
+
+
+@pytest.mark.parametrize("mode", ["none", "bos", "prefix"])
+def test_kv_cache_matches_full_forward(tiny_model, mode):
+    """The cached step-by-step logits used in sampling equal those of a full forward pass."""
+    from localhoney.model import SoftPrompt, forward_logits, incremental_logits
+    tok, model = tiny_model
+    torch.manual_seed(1)
+    prompt = None
+    if mode != "none":
+        prompt = SoftPrompt(model, tok, mode, 3)
+        with torch.no_grad():
+            prompt.psi.add_(0.5 * torch.randn_like(prompt.psi))
+    body = torch.randint(4, len(tok), (6, 7))
+    ids = torch.cat([torch.full((6, 1), tok.bos_token_id), body], dim=1)
+    full = forward_logits(model, ids, torch.ones_like(ids), prompt)
+    off = prompt.offset() if prompt is not None else 0
+    inc = incremental_logits(model, ids, prompt)
+    assert torch.allclose(full[:, off:], inc, atol=1e-4)
+
+
+def test_markov_is_normalised():
+    """For any context, the Witten-Bell probabilities sum to 1 over characters + end."""
+    from localhoney.markov import MarkovModel, EOS
+    from localhoney.data import ALLOWED
+    m = MarkovModel(order=3).fit(["password", "pass123", "jesus1", "qwerty"] * 3)
+    for ctx in ["", "a", "pa", "zz"]:
+        total = sum(m._prob(ctx, c) for c in list(ALLOWED) + [EOS])
+        assert abs(total - 1) < 1e-9
+    assert m.log2prob("password") > m.log2prob("x7#Qp!v9")

@@ -22,6 +22,13 @@ from localhoney.model import load_model, encode, check_char_level, nll_bits_all,
 from localhoney.adaptation import train_prompt, online_checkpoints
 from localhoney.generators import PoolGenerator, tweak_decoys
 from localhoney.attackers import features, pick
+from localhoney.markov import MarkovModel
+
+ATTACKERS = ("A_univ", "A_site", "A_markov", "A_clf")
+
+
+def attackers_in(r):
+    return [a for a in ATTACKERS if a in r]
 from localhoney.stats import wilson
 
 
@@ -50,6 +57,7 @@ def run_seed(seed, comms_raw, tok, model, args, device):
     print("  training soft prompts")
     psi_def = {c: train(splits[c]["defender"], f"defender psi_{c}") for c in names}
     psi_att = {c: train(splits[c]["attacker"], f"attacker psi_{c}") for c in names}
+    markov = {c: MarkovModel(order=4).fit(splits[c]["attacker"]) for c in names}
     psi_mix = {}
     for c in names:
         others = [o for o in names if o != c]
@@ -100,29 +108,33 @@ def run_seed(seed, comms_raw, tok, model, args, device):
                 lu = logq(flat, None)
                 la = logq(flat, psi_att[c])
                 lq = np.zeros_like(lu) if is_tweak else logq(flat, prompt)
+                lm = np.array(markov[c].log2probs(flat))
                 return (lu.reshape(len(sets), args.k), la.reshape(len(sets), args.k),
-                        lq.reshape(len(sets), args.k), flat)
+                        lq.reshape(len(sets), args.k), lm.reshape(len(sets), args.k), flat)
 
-            LU, LA, LQ, flat = score_sets(test_sets)
-            cLU, cLA, cLQ, cflat = score_sets(clf_sets)
+            LU, LA, LQ, LM, flat = score_sets(test_sets)
+            cLU, cLA, cLQ, cLM, cflat = score_sets(clf_sets)
             truth = np.array([j for _, j in test_sets])
 
             succ = {}
             succ["A_univ"] = sum(pick(LU[u] - LQ[u], nrng) == truth[u] for u in range(len(truth)))
             succ["A_site"] = sum(pick(LA[u] - LQ[u], nrng) == truth[u] for u in range(len(truth)))
+            # attacker from a different model family (Markov, trained on its own site data)
+            succ["A_markov"] = sum(pick(LM[u] - LQ[u], nrng) == truth[u] for u in range(len(truth)))
 
-            def feat_matrix(sets, lu, la, lq, fl):
+            def feat_matrix(sets, lu, la, lq, lm):
                 X = []
                 for u, (sw, _) in enumerate(sets):
                     for j, w in enumerate(sw):
-                        X.append(features(w) + [lu[u, j], la[u, j], lq[u, j],
-                                                la[u, j] - lq[u, j], lu[u, j] - lq[u, j]])
+                        X.append(features(w) + [lu[u, j], la[u, j], lq[u, j], lm[u, j],
+                                                la[u, j] - lq[u, j], lu[u, j] - lq[u, j],
+                                                lm[u, j] - lq[u, j]])
                 return np.array(X)
 
-            Xc = feat_matrix(clf_sets, cLU, cLA, cLQ, cflat)
+            Xc = feat_matrix(clf_sets, cLU, cLA, cLQ, cLM)
             yc = np.array([1 if j == t else 0 for _, t in clf_sets for j in range(args.k)])
             clf = HistGradientBoostingClassifier(max_iter=200, random_state=seed).fit(Xc, yc)
-            pt = clf.predict_proba(feat_matrix(test_sets, LU, LA, LQ, flat))[:, 1].reshape(len(truth), args.k)
+            pt = clf.predict_proba(feat_matrix(test_sets, LU, LA, LQ, LM))[:, 1].reshape(len(truth), args.k)
             succ["A_clf"] = sum(pick(pt[u], nrng) == truth[u] for u in range(len(truth)))
 
             n = len(truth)
@@ -131,7 +143,7 @@ def run_seed(seed, comms_raw, tok, model, args, device):
                                 **{a: wilson(int(s), n) for a, s in succ.items()},
                                 example=test_sets[0][0])
             print(f"    {gname:<18} H(P,Q)={ce:6.2f}  " +
-                  "  ".join(f"{a} {res_c[gname][a][0]:5.1%}" for a in ("A_univ", "A_site", "A_clf")) +
+                  "  ".join(f"{a} {res_c[gname][a][0]:5.1%}" for a in ATTACKERS) +
                   f"   ({time.time() - t0:.0f}s)")
         results[c] = res_c
     return results
@@ -147,9 +159,10 @@ def report(all_res, names, k, out):
         for c in names:
             P(f"--- seed {seed} | {c}")
             ref = res[c]["oracle"]["residual_ce"]
-            P(f"{'generator':<20} {'H(P,Q)':>7} {'-oracle':>8} | {'A_univ':>20} | {'A_site':>20} | {'A_clf':>20}")
+            att = attackers_in(res[c]["universal"])
+            P(f"{'generator':<20} {'H(P,Q)':>7} {'-oracle':>8} | " + " | ".join(f"{a:>20}" for a in att))
             for g, r in res[c].items():
-                cells = [f"{r[a][0]:5.1%} [{r[a][1]:4.1%},{r[a][2]:4.1%}]" for a in ("A_univ", "A_site", "A_clf")]
+                cells = [f"{r[a][0]:5.1%} [{r[a][1]:4.1%},{r[a][2]:4.1%}]" for a in att]
                 P(f"{g:<20} {r['residual_ce']:7.2f} {r['residual_ce'] - ref:+8.2f} | " + " | ".join(f"{x:>20}" for x in cells))
             ex = res[c].get("oracle", {}).get("example")
             if ex:
@@ -201,16 +214,18 @@ def plot(all_res, names, k, out):
     for ax, c in zip(axes, names):
         gens = list(res[c])
         x = np.arange(len(gens))
-        for i, a in enumerate(("A_univ", "A_site", "A_clf")):
+        att = attackers_in(res[c]["universal"])
+        w = 0.8 / len(att)
+        for i, a in enumerate(att):
             v = [res[c][g][a][0] for g in gens]
             lo = [res[c][g][a][0] - res[c][g][a][1] for g in gens]
             hi = [res[c][g][a][2] - res[c][g][a][0] for g in gens]
-            ax.bar(x + (i - 1) * 0.27, v, 0.27, yerr=[lo, hi], capsize=2, label=a)
+            ax.bar(x + (i - (len(att) - 1) / 2) * w, v, w, yerr=[lo, hi], capsize=2, label=a)
         ax.axhline(1 / k, ls=":", color="black")
         ax.set_xticks(x, gens, rotation=20, ha="right", fontsize=8)
         ax.set_ylabel("success")
         ax.set_title(f"{c} (seed {seed0})", fontsize=10)
-    axes[0].legend(frameon=False, fontsize=8, ncol=3)
+    axes[0].legend(frameon=False, fontsize=8, ncol=4)
     fig.tight_layout()
     fig.savefig(os.path.join(out, "success_by_generator.png"), dpi=150)
     plt.close(fig)

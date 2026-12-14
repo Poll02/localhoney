@@ -19,6 +19,7 @@ localhoney/          library code
   adaptation.py      psi offline (oracle, attacker, mix) and online
   generators.py      chaffing-by-tweaking, pools sampled from a model
   attackers.py       features and choice rule of the attackers
+  markov.py          4-gram Witten-Bell model (attacker of a different family)
   stats.py           bootstrap and Wilson intervals
   crypto.py          Argon2id, HMAC-signed messages, AES-GCM
   honeychecker.py    stores the real index, raises alarms
@@ -26,6 +27,7 @@ localhoney/          library code
 experiments/
   premise.py         does psi bring PassGPT closer to a community?
   attack.py          do adapted decoys fool a site-aware attacker?
+  sanity_checks.py   is the pipeline itself correct? (run before attack.py)
 analysis/
   by_password_class.py  where the gain comes from, by password type
   make_figures.py       figures of the proposal/report from saved results
@@ -76,16 +78,32 @@ Premise test (about 35 minutes on an RX 9060 XT for 3 seeds):
 python -m experiments.premise --data phpbb=data/phpbb-withcount.txt myspace=data/myspace-withcount.txt singles=data/singles.org-withcount.txt faithwriters=data/faithwriters-withcount.txt --seeds 0 1 2 --online phpbb
 ```
 
-Attacker experiment (about 2 hours per seed on the same GPU):
+Correctness checks (a few minutes):
 ```
-python -m experiments.attack --data phpbb=data/phpbb-withcount.txt myspace=data/myspace-withcount.txt singles=data/singles.org-withcount.txt faithwriters=data/faithwriters-withcount.txt --seeds 0
+python -m experiments.sanity_checks --data phpbb=data/phpbb-withcount.txt
 ```
+1. sampling vs probabilities: the observed frequency of the most common sampled
+   passwords must match Q(x) (|z| <= 3 for almost all of them);
+2. null experiment: real passwords also sampled from Q, so every attacker,
+   classifier included, must stay at about 1/k = 10%.
+Both lines must say OK before the attacker results mean anything.
+
+Attacker experiment (KV-cache sampling, roughly 3-4x faster than before; the
+first run took about 2 hours per seed without it):
+```
+python -m experiments.attack --data phpbb=data/phpbb-withcount.txt myspace=data/myspace-withcount.txt singles=data/singles.org-withcount.txt faithwriters=data/faithwriters-withcount.txt --seeds 0 1 2 --out results_attack_v2
+```
+Attackers: `A_univ` (universal PassGPT), `A_site` (psi trained on the
+attacker's disjoint split), `A_markov` (4-gram model on the same split, a
+different model family, so its errors do not cancel with the defender's), and
+`A_clf` (classifier trained on simulated sweetword sets with all the above as
+features).
 Both accept `--resume` to skip seeds already saved in the output folder.
 
 Analyses and figures from the saved results:
 ```
 python -m analysis.by_password_class --results results_v2
-python -m analysis.make_figures --premise results_v2 --attack results_attack --out proposal
+python -m analysis.make_figures --premise results_v2 --attack results_attack_v2 --out proposal
 ```
 `by_password_class` rebuilds the test splits, so it needs the same `data/`
 files and is run from the repository root. Its output lists real test
@@ -105,15 +123,16 @@ uses the tweaking generator by default (`--model` to use PassGPT).
 Done:
 - premise test (3 seeds): psi reduces cross-entropy by 1.5-3.3 bits/password,
   with a significant site-specific part;
-- attacker experiment (1 seed): site-aware attacker success goes from 42-60%
-  (universal PassGPT) to 13-16% (offline psi), 20-27% for the classifier;
+- attacker experiment (1 seed, first version): site-aware attacker success goes
+  from 42-60% (universal PassGPT) to 13-16% (offline psi), 20-27% for the
+  classifier;
+- correctness checks (sampling vs probabilities, null experiment), KV-cache
+  sampling, Markov attacker;
 - prototype of login server, honeychecker and cryptography, with a demo.
 
 To do:
-- correctness checks: sampling vs probabilities consistency, attacker equal
-  to the defender's model must give 1/k;
-- attacker from a different model family; attacker knowledge sweep;
-- faster sampling (KV cache) and more seeds;
+- attacker experiment with 3 seeds and the Markov attacker;
+- attacker knowledge sweep;
 - membership attack on psi and DP updates;
 - online adaptation wired into the login server (`generator.learn`).
 
